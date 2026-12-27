@@ -292,10 +292,11 @@ fn launch_unified_game(id: String) -> Result<String, String> {
         }
         if let Some(rest) = id.strip_prefix("heroic:") {
             let mut parts = rest.splitn(2, ':');
-            let _store = parts.next().unwrap_or("");
+            let store = parts.next().unwrap_or("");
             let game_id = parts.next().unwrap_or("");
             if game_id.is_empty() { return Err("ID Heroic non valido".into()); }
-            return spawn("xdg-open", &[&format!("heroic://launch/{game_id}")]).map(|_| "Richiesta di avvio inviata a Heroic".into());
+            let runner = match store { "Epic Games" => "legendary", "GOG" => "gog", "Amazon Games" => "nile", _ => return Err("Store Heroic non riconosciuto".into()) };
+            return spawn("xdg-open", &[&format!("heroic://launch?appName={game_id}&runner={runner}")]).map(|_| "Richiesta di avvio inviata a Heroic".into());
         }
         return Err("Sorgente di avvio non riconosciuta".into());
     }
