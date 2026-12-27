@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "ONEPLAY",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "identifier": "com.oneplay.launcher",
   "build": {
     "frontendDist": "../dist",
