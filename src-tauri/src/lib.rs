@@ -215,6 +215,39 @@ fn list_unified_games() -> Vec<UnifiedGame> {
                 });
             }
         }
+        // Import account libraries already cached by Heroic (Epic, GOG and Amazon).
+        let config_roots = [
+            PathBuf::from(format!("{home}/.config/heroic")),
+            PathBuf::from(format!("{home}/.var/app/com.heroicgameslauncher.hgl/config/heroic")),
+        ];
+        for cfg in config_roots {
+            for (file, array_key, store, installed_file) in [
+                ("legendary_library.json", "library", "Epic Games", "legendaryConfig/installed.json"),
+                ("gog_library.json", "games", "GOG", "gog_store/installed.json"),
+                ("nile_library.json", "library", "Amazon Games", "nile_config/installed.json"),
+            ] {
+                let cache = cfg.join("store_cache").join(file);
+                let raw = match fs::read_to_string(&cache) { Ok(v) => v, Err(_) => continue };
+                let parsed: serde_json::Value = match serde_json::from_str(&raw) { Ok(v) => v, Err(_) => continue };
+                let installed_raw = fs::read_to_string(cfg.join(installed_file)).unwrap_or_default();
+                let installed_json: serde_json::Value = serde_json::from_str(&installed_raw).unwrap_or(serde_json::Value::Null);
+                if let Some(items) = parsed.get(array_key).and_then(|v| v.as_array()) {
+                    for item in items {
+                        let name = item.get("title").and_then(|v| v.as_str()).or_else(|| item.get("name").and_then(|v| v.as_str())).unwrap_or("").trim();
+                        let game_id = item.get("app_name").and_then(|v| v.as_str()).or_else(|| item.get("appName").and_then(|v| v.as_str())).or_else(|| item.get("id").and_then(|v| v.as_str())).unwrap_or("").trim();
+                        if name.is_empty() || game_id.is_empty() { continue; }
+                        let installed = installed_json.get(game_id).is_some();
+                        let id = format!("heroic:{store}:{game_id}");
+                        if out.iter().any(|g: &UnifiedGame| g.id == id || g.name.eq_ignore_ascii_case(name)) { continue; }
+                        out.push(UnifiedGame {
+                            id, name: name.to_string(), source: store.to_string(), installed,
+                            launch_kind: format!("heroic:{game_id}"), cover: String::new(),
+                            detail: if installed { "Installato · Heroic Games Launcher".into() } else { "Posseduto · disponibile in Heroic".into() },
+                        });
+                    }
+                }
+            }
+        }
         // Keep desktop entries as a secondary source, avoiding duplicates.
         for g in scan_linux_games() {
             if !out.iter().any(|x| x.name.eq_ignore_ascii_case(&g.name)) {
@@ -257,6 +290,13 @@ fn launch_unified_game(id: String) -> Result<String, String> {
             if !valid { return Err("Gioco non più presente nel menu applicazioni".into()); }
             return spawn("gtk-launch", &[desktop_id]).map(|_| "Avvio del gioco richiesto".into());
         }
+        if let Some(rest) = id.strip_prefix("heroic:") {
+            let mut parts = rest.splitn(2, ':');
+            let _store = parts.next().unwrap_or("");
+            let game_id = parts.next().unwrap_or("");
+            if game_id.is_empty() { return Err("ID Heroic non valido".into()); }
+            return spawn("xdg-open", &[&format!("heroic://launch/{game_id}")]).map(|_| "Richiesta di avvio inviata a Heroic".into());
+        }
         return Err("Sorgente di avvio non riconosciuta".into());
     }
     #[allow(unreachable_code)]
@@ -270,6 +310,10 @@ fn open_game_store(id: String) -> Result<String, String> {
         if let Some(appid) = id.strip_prefix("steam:") {
             return spawn("xdg-open", &[&format!("https://store.steampowered.com/app/{appid}/")])
                 .map(|_| "Pagina Steam aperta".into());
+        }
+        if id.starts_with("heroic:") {
+            return spawn("heroic", &[]).or_else(|_| spawn("flatpak", &["run", "com.heroicgameslauncher.hgl"]))
+                .map(|_| "Heroic aperto: seleziona il gioco nella tua libreria per installarlo".into());
         }
     }
     #[allow(unreachable_code)]
