@@ -293,13 +293,36 @@ fn vdf_value(raw: &str, key: &str) -> String {
     String::new()
 }
 
+#[cfg(target_os = "linux")]
+fn launch_steam_args(args: &[&str]) -> Result<(), String> {
+    if command_exists("steam") {
+        spawn("steam", args)
+    } else {
+        let mut flatpak_args = vec!["run", "com.valvesoftware.Steam"];
+        flatpak_args.extend_from_slice(args);
+        spawn("flatpak", &flatpak_args)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn launch_heroic_uri(uri: &str) -> Result<(), String> {
+    if command_exists("heroic") {
+        spawn("heroic", &["--no-gui", uri])
+    } else if flatpak_installed("com.heroicgameslauncher.hgl") {
+        spawn("flatpak", &["run", "com.heroicgameslauncher.hgl", "--no-gui", uri])
+    } else {
+        // xdg-open can resolve a registered Heroic URI handler for other package formats.
+        spawn("xdg-open", &[uri])
+    }
+}
+
 #[tauri::command]
 fn launch_unified_game(id: String) -> Result<String, String> {
     #[cfg(target_os = "linux")]
     {
         if let Some(appid) = id.strip_prefix("steam:") {
             if !appid.chars().all(|c| c.is_ascii_digit()) { return Err("ID Steam non valido".into()); }
-            return spawn("steam", &["-applaunch", appid]).map(|_| "Avvio Steam richiesto".into());
+            return launch_steam_args(&["-silent", "-applaunch", appid]).map(|_| "Gioco avviato tramite ONEPLAY (Steam in background se necessario)".into());
         }
         if let Some(desktop_id) = id.strip_prefix("desktop:") {
             let valid = scan_linux_games().iter().any(|g| g.desktop_id == desktop_id);
@@ -312,7 +335,8 @@ fn launch_unified_game(id: String) -> Result<String, String> {
             let game_id = parts.next().unwrap_or("");
             if game_id.is_empty() { return Err("ID Heroic non valido".into()); }
             let runner = match store { "Epic Games" => "legendary", "GOG" => "gog", "Amazon Games" => "nile", _ => return Err("Store Heroic non riconosciuto".into()) };
-            return spawn("xdg-open", &[&format!("heroic://launch?appName={game_id}&runner={runner}")]).map(|_| "Richiesta di avvio inviata a Heroic".into());
+            let uri = format!("heroic://launch?appName={game_id}&runner={runner}");
+            return launch_heroic_uri(&uri).map(|_| "Gioco avviato tramite ONEPLAY (servizio Heroic in background se necessario)".into());
         }
         return Err("Sorgente di avvio non riconosciuta".into());
     }
@@ -325,8 +349,9 @@ fn open_game_store(id: String) -> Result<String, String> {
     #[cfg(target_os = "linux")]
     {
         if let Some(appid) = id.strip_prefix("steam:") {
-            return spawn("xdg-open", &[&format!("https://store.steampowered.com/app/{appid}/")])
-                .map(|_| "Pagina Steam aperta".into());
+            if !appid.chars().all(|c| c.is_ascii_digit()) { return Err("ID Steam non valido".into()); }
+            return launch_steam_args(&["-silent", &format!("steam://install/{appid}")])
+                .map(|_| "Installazione richiesta da ONEPLAY; Steam può restare in background".into());
         }
         if id.starts_with("heroic:") {
             return spawn("heroic", &[]).or_else(|_| spawn("flatpak", &["run", "com.heroicgameslauncher.hgl"]))
