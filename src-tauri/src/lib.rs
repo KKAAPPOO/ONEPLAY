@@ -170,6 +170,112 @@ fn launch_game(desktop_id: String) -> Result<String, String> {
     Err("Avvio gioco non ancora supportato su questo sistema".into())
 }
 
+
+
+#[derive(Serialize, Clone)]
+struct UnifiedGame {
+    id: String,
+    name: String,
+    source: String,
+    installed: bool,
+    launch_kind: String,
+    cover: String,
+    detail: String,
+}
+
+#[tauri::command]
+fn list_unified_games() -> Vec<UnifiedGame> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut out = Vec::new();
+        let home = std::env::var("HOME").unwrap_or_default();
+        let mut steam_roots = vec![
+            PathBuf::from(format!("{home}/.local/share/Steam")),
+            PathBuf::from(format!("{home}/.steam/steam")),
+            PathBuf::from(format!("{home}/.var/app/com.valvesoftware.Steam/.local/share/Steam")),
+        ];
+        steam_roots.dedup();
+        for root in steam_roots {
+            let apps = root.join("steamapps");
+            let entries = match fs::read_dir(&apps) { Ok(v) => v, Err(_) => continue };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let file = p.file_name().and_then(|x| x.to_str()).unwrap_or("");
+                if !file.starts_with("appmanifest_") || !file.ends_with(".acf") { continue; }
+                let raw = fs::read_to_string(&p).unwrap_or_default();
+                let appid = vdf_value(&raw, "appid");
+                let name = vdf_value(&raw, "name");
+                if appid.is_empty() || name.is_empty() { continue; }
+                if out.iter().any(|g: &UnifiedGame| g.id == format!("steam:{appid}")) { continue; }
+                out.push(UnifiedGame {
+                    id: format!("steam:{appid}"), name, source: "Steam".into(), installed: true,
+                    launch_kind: "steam".into(),
+                    cover: format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/library_600x900.jpg"),
+                    detail: "Installato · rilevato nei file locali di Steam".into(),
+                });
+            }
+        }
+        // Keep desktop entries as a secondary source, avoiding duplicates.
+        for g in scan_linux_games() {
+            if !out.iter().any(|x| x.name.eq_ignore_ascii_case(&g.name)) {
+                out.push(UnifiedGame {
+                    id: format!("desktop:{}", g.desktop_id), name: g.name, source: g.source,
+                    installed: true, launch_kind: format!("desktop:{}", g.desktop_id),
+                    cover: String::new(), detail: "Applicazione gioco rilevata nel menu Linux".into(),
+                });
+            }
+        }
+        out.sort_by(|a,b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        return out;
+    }
+    #[allow(unreachable_code)]
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+fn vdf_value(raw: &str, key: &str) -> String {
+    for line in raw.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix(&format!("\"{key}\"")) {
+            let value = rest.trim().trim_matches('"').trim();
+            if !value.is_empty() { return value.to_string(); }
+        }
+    }
+    String::new()
+}
+
+#[tauri::command]
+fn launch_unified_game(id: String) -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(appid) = id.strip_prefix("steam:") {
+            if !appid.chars().all(|c| c.is_ascii_digit()) { return Err("ID Steam non valido".into()); }
+            return spawn("steam", &["-applaunch", appid]).map(|_| "Avvio Steam richiesto".into());
+        }
+        if let Some(desktop_id) = id.strip_prefix("desktop:") {
+            let valid = scan_linux_games().iter().any(|g| g.desktop_id == desktop_id);
+            if !valid { return Err("Gioco non più presente nel menu applicazioni".into()); }
+            return spawn("gtk-launch", &[desktop_id]).map(|_| "Avvio del gioco richiesto".into());
+        }
+        return Err("Sorgente di avvio non riconosciuta".into());
+    }
+    #[allow(unreachable_code)]
+    Err("Avvio non supportato su questo sistema".into())
+}
+
+#[tauri::command]
+fn open_game_store(id: String) -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(appid) = id.strip_prefix("steam:") {
+            return spawn("xdg-open", &[&format!("https://store.steampowered.com/app/{appid}/")])
+                .map(|_| "Pagina Steam aperta".into());
+        }
+    }
+    #[allow(unreachable_code)]
+    Err("Non è disponibile un collegamento allo store per questo gioco".into())
+}
+
 #[tauri::command]
 fn get_platform() -> String {
     format!("{} · {}", std::env::consts::OS, std::env::consts::ARCH)
@@ -178,7 +284,7 @@ fn get_platform() -> String {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
-    .invoke_handler(tauri::generate_handler![discover_launchers, list_games, launch_launcher, launch_game, get_platform])
+    .invoke_handler(tauri::generate_handler![discover_launchers, list_games, launch_launcher, launch_game, list_unified_games, launch_unified_game, open_game_store, get_platform])
     .setup(|app| {
       if cfg!(debug_assertions) {
         app.handle().plugin(tauri_plugin_log::Builder::default().level(log::LevelFilter::Info).build())?;
