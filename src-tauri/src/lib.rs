@@ -1,0 +1,190 @@
+
+use serde::Serialize;
+use std::{fs, path::{Path, PathBuf}, process::Command};
+
+#[derive(Serialize, Clone)]
+struct LauncherInfo {
+    id: String,
+    installed: bool,
+    method: String,
+    detail: String,
+}
+#[derive(Serialize, Clone)]
+struct GameInfo {
+    id: String,
+    name: String,
+    desktop_id: String,
+    exec: String,
+    icon: String,
+    source: String,
+}
+
+#[tauri::command]
+fn discover_launchers() -> Vec<LauncherInfo> {
+    let defs = [
+        ("steam", "Steam"), ("epic", "Epic Games Launcher"), ("ubisoft", "Ubisoft Connect"),
+        ("ea", "EA app"), ("battle-net", "Battle.net"), ("gog", "GOG GALAXY"),
+        ("rockstar", "Rockstar Games Launcher"), ("amazon", "Amazon Games"), ("itch", "itch.io"),
+        ("riot", "Riot Client"), ("xbox", "Xbox app / PC Game Pass"), ("playnite", "Playnite"),
+        ("heroic", "Heroic Games Launcher"), ("lutris", "Lutris"),
+    ];
+    defs.iter().map(|(id, name)| {
+        let found = launcher_installed(id);
+        LauncherInfo {
+            id: id.to_string(),
+            installed: found,
+            method: if found { "Rilevamento sistema".into() } else { "Non rilevato".into() },
+            detail: if found { format!("{name} sembra installato") } else { format!("{name} non trovato su questo sistema") },
+        }
+    }).collect()
+}
+
+
+#[cfg(target_os = "linux")]
+fn launcher_installed(id: &str) -> bool {
+    match id {
+        "steam" => command_exists("steam") || desktop_exists("steam") || flatpak_installed("com.valvesoftware.Steam"),
+        "heroic" => command_exists("heroic") || desktop_exists("com.heroicgameslauncher.hgl") || flatpak_installed("com.heroicgameslauncher.hgl"),
+        "lutris" => command_exists("lutris") || desktop_exists("net.lutris.Lutris") || flatpak_installed("net.lutris.Lutris"),
+        "itch" => command_exists("itch") || desktop_exists("itch"),
+        "ubisoft" => uri_handler_exists("uplay"),
+        "gog" => uri_handler_exists("goggalaxy"),
+        _ => false,
+    }
+}
+#[cfg(not(target_os = "linux"))]
+fn launcher_installed(_id: &str) -> bool { false }
+
+#[cfg(target_os = "linux")]
+fn flatpak_installed(app_id: &str) -> bool {
+    Command::new("flatpak").args(["info", app_id]).output().map(|o| o.status.success()).unwrap_or(false)
+}
+#[cfg(not(target_os = "linux"))]
+fn flatpak_installed(_app_id: &str) -> bool { false }
+
+#[cfg(target_os = "linux")]
+fn uri_handler_exists(scheme: &str) -> bool {
+    Command::new("xdg-mime").args(["query", "default", &format!("x-scheme-handler/{scheme}")])
+        .output().map(|o| o.status.success() && !o.stdout.is_empty()).unwrap_or(false)
+}
+#[cfg(not(target_os = "linux"))]
+fn uri_handler_exists(_scheme: &str) -> bool { false }
+
+#[cfg(target_os = "linux")]
+fn command_exists(command: &str) -> bool {
+    if command.contains('.') { return false; }
+    Command::new("sh").arg("-lc").arg(format!("command -v {} >/dev/null 2>&1", shell_quote(command)))
+        .status().map(|s| s.success()).unwrap_or(false)
+}
+#[cfg(not(target_os = "linux"))]
+fn command_exists(_command: &str) -> bool { false }
+
+#[cfg(target_os = "linux")]
+fn desktop_exists(id: &str) -> bool {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let roots = ["/usr/share/applications".to_string(), "/usr/local/share/applications".to_string(), format!("{home}/.local/share/applications")];
+    roots.iter().any(|r| Path::new(r).join(format!("{id}.desktop")).exists())
+}
+#[cfg(not(target_os = "linux"))]
+fn desktop_exists(_id: &str) -> bool { false }
+
+fn shell_quote(s: &str) -> String { format!("'{}'", s.replace('\'', "'\\''")) }
+
+#[tauri::command]
+fn list_games() -> Vec<GameInfo> {
+    #[cfg(target_os = "linux")]
+    { return scan_linux_games(); }
+    #[allow(unreachable_code)]
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+fn scan_linux_games() -> Vec<GameInfo> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let roots = [PathBuf::from("/usr/share/applications"), PathBuf::from("/usr/local/share/applications"),
+        PathBuf::from(format!("{home}/.local/share/applications"))];
+    let mut games = Vec::new();
+    for root in roots {
+        let entries = match fs::read_dir(&root) { Ok(v) => v, Err(_) => continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|x| x.to_str()) != Some("desktop") { continue; }
+            let raw = match fs::read_to_string(&path) { Ok(v) => v, Err(_) => continue };
+            let mut in_main = false;
+            let mut name = String::new(); let mut exec = String::new(); let mut icon = String::new();
+            let mut categories = String::new(); let mut hidden = false;
+            for line in raw.lines() {
+                if line.starts_with('[') { in_main = line == "[Desktop Entry]"; continue; }
+                if !in_main { continue; }
+                if let Some(v)=line.strip_prefix("Name=") { if name.is_empty() { name=v.to_string(); } }
+                if let Some(v)=line.strip_prefix("Exec=") { exec=v.to_string(); }
+                if let Some(v)=line.strip_prefix("Icon=") { icon=v.to_string(); }
+                if let Some(v)=line.strip_prefix("Categories=") { categories=v.to_string(); }
+                if line == "NoDisplay=true" || line == "Hidden=true" { hidden=true; }
+            }
+            if hidden || name.is_empty() || exec.is_empty() { continue; }
+            let lower = format!("{categories} {name}").to_lowercase();
+            if !lower.contains("game") && !lower.contains("steam") && !lower.contains("lutris") && !lower.contains("heroic") { continue; }
+            let desktop_id = path.file_stem().and_then(|x| x.to_str()).unwrap_or("").to_string();
+            games.push(GameInfo { id: desktop_id.clone(), name, desktop_id, exec, icon, source: "Applicazioni desktop".into() });
+        }
+    }
+    games.sort_by(|a,b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    games.dedup_by(|a,b| a.id == b.id);
+    games
+}
+
+#[tauri::command]
+fn launch_launcher(id: String) -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let result = match id.as_str() {
+            "steam" => if command_exists("steam") { spawn("steam", &[]) } else { spawn("flatpak", &["run","com.valvesoftware.Steam"]) },
+            "heroic" => if command_exists("heroic") { spawn("heroic", &[]) } else { spawn("flatpak", &["run","com.heroicgameslauncher.hgl"]) },
+            "lutris" => if command_exists("lutris") { spawn("lutris", &[]) } else { spawn("flatpak", &["run","net.lutris.Lutris"]) },
+            "itch" => if command_exists("itch") { spawn("itch", &[]) } else if desktop_exists("itch") { spawn("gtk-launch", &["itch"]) } else { Err("itch.io non è stato trovato".into()) },
+            "ubisoft" => spawn("xdg-open", &["uplay://"]),
+            "gog" => spawn("xdg-open", &["goggalaxy://"]),
+            _ => Err("Questo launcher non dispone ancora di un adapter Linux verificato. Puoi installarlo o avviarlo manualmente.".into()),
+        };
+        return result.map(|_| "Richiesta di avvio inviata".into());
+    }
+    #[allow(unreachable_code)]
+    Err("Avvio automatico non ancora implementato per questo sistema operativo".into())
+}
+
+#[cfg(target_os = "linux")]
+fn spawn(program: &str, args: &[&str]) -> Result<(), String> {
+    Command::new(program).args(args).spawn().map(|_| ()).map_err(|e| format!("Impossibile avviare {program}: {e}"))
+}
+
+#[tauri::command]
+fn launch_game(desktop_id: String) -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let valid = scan_linux_games().iter().any(|g| g.desktop_id == desktop_id);
+        if !valid { return Err("Gioco non presente nella libreria rilevata".into()); }
+        return spawn("gtk-launch", &[&desktop_id]).map(|_| "Avvio del gioco richiesto".into());
+    }
+    #[allow(unreachable_code)]
+    Err("Avvio gioco non ancora supportato su questo sistema".into())
+}
+
+#[tauri::command]
+fn get_platform() -> String {
+    format!("{} · {}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+  tauri::Builder::default()
+    .invoke_handler(tauri::generate_handler![discover_launchers, list_games, launch_launcher, launch_game, get_platform])
+    .setup(|app| {
+      if cfg!(debug_assertions) {
+        app.handle().plugin(tauri_plugin_log::Builder::default().level(log::LevelFilter::Info).build())?;
+      }
+      Ok(())
+    })
+    .run(tauri::generate_context!())
+    .expect("error while building tauri application");
+}
