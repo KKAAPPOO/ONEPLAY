@@ -195,6 +195,22 @@ fn list_unified_games() -> Vec<UnifiedGame> {
             PathBuf::from(format!("{home}/.var/app/com.valvesoftware.Steam/.local/share/Steam")),
         ];
         steam_roots.dedup();
+        let initial_roots = steam_roots.clone();
+        for root in initial_roots {
+            let folders = root.join("steamapps").join("libraryfolders.vdf");
+            if let Ok(raw) = fs::read_to_string(folders) {
+                for line in raw.lines() {
+                    let t = line.trim();
+                    if let Some(rest) = t.strip_prefix("\"path\"") {
+                        let library = rest.trim().trim_matches('"').replace("\\\\", "\\");
+                        if !library.is_empty() {
+                            let candidate = PathBuf::from(library);
+                            if !steam_roots.contains(&candidate) { steam_roots.push(candidate); }
+                        }
+                    }
+                }
+            }
+        }
         for root in steam_roots {
             let apps = root.join("steamapps");
             let entries = match fs::read_dir(&apps) { Ok(v) => v, Err(_) => continue };
